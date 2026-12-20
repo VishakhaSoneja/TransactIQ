@@ -137,9 +137,15 @@ function BankAdminDashboard({ onLogout }) {
   const [session, setSession] = useState(() => readSession())
   const [dashboard, setDashboard] = useState(null)
   const [isLoading, setIsLoading] = useState(false)
+  const [authMode, setAuthMode] = useState('login')
+  const [name, setName] = useState('')
   const [email, setEmail] = useState('')
+  const [mobile, setMobile] = useState('')
   const [password, setPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [invitationCode, setInvitationCode] = useState('')
   const [formError, setFormError] = useState('')
+  const [formNotice, setFormNotice] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
 
   useEffect(() => {
@@ -168,6 +174,7 @@ function BankAdminDashboard({ onLogout }) {
   const handleLogin = async event => {
     event.preventDefault()
     setFormError('')
+    setFormNotice('')
     setDashboard(null)
     setIsLoading(true)
     setIsSubmitting(true)
@@ -194,27 +201,107 @@ function BankAdminDashboard({ onLogout }) {
     }
   }
 
+  const handleSignup = async event => {
+    event.preventDefault()
+    setFormError('')
+    setFormNotice('')
+    if (password !== confirmPassword) {
+      setFormError('Passwords do not match.')
+      return
+    }
+
+    setIsSubmitting(true)
+    try {
+      const result = await apiRequest('/api/auth/bank-admin/signup', {
+        method: 'POST',
+        body: {
+          name: name.trim(),
+          email: email.trim(),
+          mobile,
+          password,
+          confirmPassword,
+          invitationCode,
+        },
+      })
+      setAuthMode('login')
+      setFormNotice(result.message)
+      setName('')
+      setMobile('')
+      setPassword('')
+      setConfirmPassword('')
+      setInvitationCode('')
+    } catch (error) {
+      setFormError(error.message)
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
   if (!session?.token || session.role !== 'bankAdmin') {
     return (
       <section className="customer-view">
-        <form className="customer-signin customer-stage bank-login-card" noValidate onSubmit={handleLogin}>
+        <form
+          className="customer-signin customer-stage bank-login-card"
+          noValidate
+          onSubmit={authMode === 'signup' ? handleSignup : handleLogin}
+        >
           <div className="customer-title-block">
-            <h1 className="customer-title">Bank Admin Sign In</h1>
+            <h1 className="customer-title">
+              {authMode === 'signup' ? 'Bank Admin Sign Up' : 'Bank Admin Sign In'}
+            </h1>
           </div>
           <div className="customer-fields">
+            {authMode === 'signup' && (
+              <>
+                <label className="customer-field">
+                  <span>Name</span>
+                  <input autoComplete="name" required value={name} onChange={event => { setName(event.target.value); setFormError('') }} />
+                </label>
+                <label className="customer-field">
+                  <span>Mobile Number</span>
+                  <input autoComplete="tel" inputMode="numeric" required type="tel" value={mobile} onChange={event => { setMobile(event.target.value); setFormError('') }} />
+                </label>
+              </>
+            )}
             <label className="customer-field">
               <span>Email Address</span>
               <input autoComplete="username" required type="email" value={email} onChange={event => { setEmail(event.target.value); setFormError('') }} />
             </label>
             <label className="customer-field">
               <span>Password</span>
-              <input autoComplete="current-password" required type="password" value={password} onChange={event => { setPassword(event.target.value); setFormError('') }} />
+              <input autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'} required type="password" value={password} onChange={event => { setPassword(event.target.value); setFormError('') }} />
             </label>
+            {authMode === 'signup' && (
+              <>
+                <label className="customer-field">
+                  <span>Confirm Password</span>
+                  <input autoComplete="new-password" required type="password" value={confirmPassword} onChange={event => { setConfirmPassword(event.target.value); setFormError('') }} />
+                </label>
+                <label className="customer-field">
+                  <span>Invitation Code</span>
+                  <input autoComplete="off" required type="password" value={invitationCode} onChange={event => { setInvitationCode(event.target.value); setFormError('') }} />
+                </label>
+              </>
+            )}
           </div>
           {formError && <p className="customer-form-error" role="alert">{formError}</p>}
+          {formNotice && <p className="customer-form-error" role="status">{formNotice}</p>}
           <button className="connect-button" type="submit" disabled={isSubmitting}>
-            {isSubmitting ? 'Signing In...' : 'Sign In'}
+            {isSubmitting ? 'Please wait...' : authMode === 'signup' ? 'Create Admin Account' : 'Sign In'}
           </button>
+          <p className="auth-mode-switch">
+            {authMode === 'signup' ? 'Already registered?' : 'Have an administrator invitation?'}
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode(authMode === 'signup' ? 'login' : 'signup')
+                setFormError('')
+                setFormNotice('')
+              }}
+            >
+              {authMode === 'signup' ? 'Sign In' : 'Create Admin Account'}
+            </button>
+          </p>
         </form>
       </section>
     )

@@ -17,13 +17,6 @@ const allowedOrigins = new Set(
     .map(origin => origin.trim())
     .filter(Boolean),
 )
-const bankAdminEmails = new Set(
-  (process.env.BANK_ADMIN_EMAILS || '')
-    .split(',')
-    .map(email => email.trim().toLowerCase())
-    .filter(Boolean),
-)
-
 class HttpError extends Error {
   constructor(status, message) {
     super(message)
@@ -35,8 +28,53 @@ function normalizeEmail(email) {
   return email.trim().toLowerCase()
 }
 
+function hashInvitationCode(code) {
+  return crypto.createHash('sha256').update(code).digest('hex')
+}
+
+function isValidBankAdminInvitation(code) {
+  const configuredCode = process.env.BANK_ADMIN_INVITATION_CODE
+  if (
+    typeof configuredCode !== 'string'
+    || Buffer.byteLength(configuredCode, 'utf8') < 32
+    || !code
+  ) return false
+
+  const configuredHash = Buffer.from(hashInvitationCode(configuredCode), 'hex')
+  const suppliedHash = Buffer.from(hashInvitationCode(code), 'hex')
+  return crypto.timingSafeEqual(configuredHash, suppliedHash)
+}
+
+function validatedSignupDetails(body, requirePasswordConfirmation = false) {
+  const name = typeof body.name === 'string' ? body.name.trim() : ''
+  const email = typeof body.email === 'string' ? normalizeEmail(body.email) : ''
+  const mobile = typeof body.mobile === 'string' ? body.mobile : ''
+  const password = typeof body.password === 'string' ? body.password : ''
+
+  if (name.length < 3 || name.length > 100) {
+    throw new HttpError(400, 'Name must be between 3 and 100 characters.')
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new HttpError(400, 'Enter a valid email address.')
+  }
+  if (!/^\d{10}$/.test(mobile)) {
+    throw new HttpError(400, 'Mobile number must contain exactly 10 digits.')
+  }
+  if (password.length < 8 || password.length > 128) {
+    throw new HttpError(400, 'Password must be between 8 and 128 characters.')
+  }
+  if (
+    requirePasswordConfirmation
+    && (typeof body.confirmPassword !== 'string' || body.confirmPassword !== password)
+  ) {
+    throw new HttpError(400, 'Passwords do not match.')
+  }
+
+  return { name, email, mobile, password }
+}
+
 function roleFor(user) {
-  return bankAdminEmails.has(user.email) ? 'bankAdmin' : 'customer'
+  return user.role === 'bankAdmin' ? 'bankAdmin' : 'customer'
 }
 
 function publicUser(user) {
@@ -180,23 +218,7 @@ app.use((req, res, next) => {
 })
 
 app.post('/api/auth/signup', asyncRoute(async (req, res) => {
-  const name = typeof req.body.name === 'string' ? req.body.name.trim() : ''
-  const email = typeof req.body.email === 'string' ? normalizeEmail(req.body.email) : ''
-  const mobile = typeof req.body.mobile === 'string' ? req.body.mobile : ''
-  const password = typeof req.body.password === 'string' ? req.body.password : ''
-
-  if (name.length < 3 || name.length > 100) {
-    throw new HttpError(400, 'Name must be between 3 and 100 characters.')
-  }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    throw new HttpError(400, 'Enter a valid email address.')
-  }
-  if (!/^\d{10}$/.test(mobile)) {
-    throw new HttpError(400, 'Mobile number must contain exactly 10 digits.')
-  }
-  if (password.length < 8 || password.length > 128) {
-    throw new HttpError(400, 'Password must be between 8 and 128 characters.')
-  }
+  const { name, email, mobile, password } = validatedSignupDetails(req.body)
 
   const user = {
     id: crypto.randomUUID(),
@@ -204,6 +226,7 @@ app.post('/api/auth/signup', asyncRoute(async (req, res) => {
     email,
     mobile,
     passwordHash: await hashPassword(password),
+    role: 'customer',
     createdAt: new Date().toISOString(),
   }
   const token = crypto.randomBytes(32).toString('base64url')
@@ -224,6 +247,52 @@ app.post('/api/auth/signup', asyncRoute(async (req, res) => {
   })
 
   res.status(201).json({ user: publicUser(user), token })
+}))
+
+app.post('/api/auth/bank-admin/signup', asyncRoute(async (req, res) => {
+  const { name, email, mobile, password } = validatedSignupDetails(req.body, true)
+  const invitationCode = typeof req.body.invitationCode === 'string' ? req.body.invitationCode : ''
+  if (!isValidBankAdminInvitation(invitationCode)) {
+    throw new HttpError(403, 'A valid bank administrator invitation is required.')
+  }
+
+  const invitationHash = hashInvitationCode(invitationCode)
+  const passwordHash = await hashPassword(password)
+  const newUser = {
+    id: crypto.randomUUID(),
+    name,
+    email,
+    mobile,
+    passwordHash,
+    role: 'bankAdmin',
+    bankAdminInvitationHash: invitationHash,
+    createdAt: new Date().toISOString(),
+  }
+
+  await updateStore(async store => {
+    if (store.users.some(existing => existing.bankAdminInvitationHash === invitationHash)) {
+      throw new HttpError(409, 'This bank administrator invitation has already been used.')
+    }
+
+    const existingUser = store.users.find(existing => existing.email === email)
+    if (existingUser) {
+      if (
+        typeof existingUser.passwordHash !== 'string'
+        || !(await verifyPassword(password, existingUser.passwordHash))
+      ) {
+        throw new HttpError(401, 'Invalid email or password.')
+      }
+      existingUser.name = name
+      existingUser.mobile = mobile
+      existingUser.role = 'bankAdmin'
+      existingUser.bankAdminInvitationHash = invitationHash
+      return
+    }
+
+    store.users.push(newUser)
+  })
+
+  res.status(201).json({ message: 'Bank administrator account created. Sign in to continue.' })
 }))
 
 app.post('/api/auth/login', asyncRoute(async (req, res) => {

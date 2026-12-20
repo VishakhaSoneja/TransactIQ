@@ -9,12 +9,16 @@ const { after, before, test } = require('node:test')
 let temporaryDirectory
 let appServer
 let baseUrl
+let previousDbFile
+let previousInvitationCode
 
 before(async () => {
   temporaryDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'transactiq-api-'))
   const databasePath = path.join(temporaryDirectory, 'db.json')
+  previousDbFile = process.env.DB_FILE
+  previousInvitationCode = process.env.BANK_ADMIN_INVITATION_CODE
   process.env.DB_FILE = databasePath
-  process.env.BANK_ADMIN_EMAILS = 'bank.admin@example.test'
+  process.env.BANK_ADMIN_INVITATION_CODE = 'test-only-bank-admin-invitation-code'
   await fs.writeFile(databasePath, JSON.stringify({ users: [], sessions: [], transactions: [] }))
   const { app } = require('./server')
   appServer = app.listen(0, '127.0.0.1')
@@ -31,6 +35,10 @@ after(async () => {
   if (temporaryDirectory) {
     await fs.rm(temporaryDirectory, { recursive: true, force: true })
   }
+  if (previousDbFile === undefined) delete process.env.DB_FILE
+  else process.env.DB_FILE = previousDbFile
+  if (previousInvitationCode === undefined) delete process.env.BANK_ADMIN_INVITATION_CODE
+  else process.env.BANK_ADMIN_INVITATION_CODE = previousInvitationCode
 })
 
 async function request(endpoint, { method = 'GET', token, body } = {}) {
@@ -46,17 +54,66 @@ async function request(endpoint, { method = 'GET', token, body } = {}) {
 }
 
 test('auth, ownership, transaction confirmation, and bank counts', async () => {
-  const bankSignup = await request('/api/auth/signup', {
+  const invalidInvitationSignup = await request('/api/auth/bank-admin/signup', {
     method: 'POST',
     body: {
       name: 'Bank Administrator',
       email: 'bank.admin@example.test',
       mobile: '0987654321',
       password: 'another-secure-password',
+      confirmPassword: 'another-secure-password',
+      invitationCode: 'not-the-invitation',
     },
   })
-  assert.equal(bankSignup.body.user.role, 'bankAdmin')
-  const emptyBankDashboard = await request('/api/bank/dashboard', { token: bankSignup.body.token })
+  assert.equal(invalidInvitationSignup.status, 403)
+
+  const mismatchedPasswordSignup = await request('/api/auth/bank-admin/signup', {
+    method: 'POST',
+    body: {
+      name: 'Bank Administrator',
+      email: 'bank.admin@example.test',
+      mobile: '0987654321',
+      password: 'another-secure-password',
+      confirmPassword: 'a-different-password',
+      invitationCode: 'test-only-bank-admin-invitation-code',
+    },
+  })
+  assert.equal(mismatchedPasswordSignup.status, 400)
+
+  const bankSignup = await request('/api/auth/bank-admin/signup', {
+    method: 'POST',
+    body: {
+      name: 'Bank Administrator',
+      email: 'bank.admin@example.test',
+      mobile: '0987654321',
+      password: 'another-secure-password',
+      confirmPassword: 'another-secure-password',
+      invitationCode: 'test-only-bank-admin-invitation-code',
+    },
+  })
+  assert.equal(bankSignup.status, 201)
+  assert.match(bankSignup.body.message, /sign in/i)
+
+  const reusedInvitationSignup = await request('/api/auth/bank-admin/signup', {
+    method: 'POST',
+    body: {
+      name: 'Another Administrator',
+      email: 'another.admin@example.test',
+      mobile: '0987654322',
+      password: 'another-secure-password',
+      confirmPassword: 'another-secure-password',
+      invitationCode: 'test-only-bank-admin-invitation-code',
+    },
+  })
+  assert.equal(reusedInvitationSignup.status, 409)
+
+  const bankLogin = await request('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'bank.admin@example.test', password: 'another-secure-password' },
+  })
+  assert.equal(bankLogin.status, 200)
+  assert.equal(bankLogin.body.user.role, 'bankAdmin')
+  const emptyBankDashboard = await request('/api/bank/dashboard', { token: bankLogin.body.token })
   assert.deepEqual(emptyBankDashboard.body, {
     totalCustomers: 0,
     totalTransactionsToday: 0,
@@ -74,6 +131,7 @@ test('auth, ownership, transaction confirmation, and bank counts', async () => {
       email: 'casey@example.test',
       mobile: '1234567890',
       password: 'a-secure-password',
+      role: 'bankAdmin',
     },
   })
   assert.equal(customerSignup.status, 201)
@@ -146,7 +204,7 @@ test('auth, ownership, transaction confirmation, and bank counts', async () => {
   const customerBankAccess = await request('/api/bank/dashboard', { token: customerToken })
   assert.equal(customerBankAccess.status, 403)
 
-  const bankDashboard = await request('/api/bank/dashboard', { token: bankSignup.body.token })
+  const bankDashboard = await request('/api/bank/dashboard', { token: bankLogin.body.token })
   assert.equal(bankDashboard.status, 200)
   assert.equal(bankDashboard.body.totalCustomers, 1)
   assert.equal(bankDashboard.body.totalTransactionsToday, 2)
